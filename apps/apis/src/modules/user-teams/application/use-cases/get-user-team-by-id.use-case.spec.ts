@@ -16,6 +16,7 @@ describe("GetUserTeamByIdUseCase", () => {
       findById: jest.fn(),
       findByUserAndSeason: jest.fn(),
       create: jest.fn(),
+      updateBudgetBalance: jest.fn(),
     };
 
     useCase = new GetUserTeamByIdUseCase(userTeamRepository);

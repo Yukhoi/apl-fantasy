@@ -21,11 +21,13 @@ describe("GetUserTeamPlayersUseCase", () => {
       findById: jest.fn(),
       findByUserAndSeason: jest.fn(),
       create: jest.fn(),
+      updateBudgetBalance: jest.fn(),
     };
 
     userTeamPlayerRepository = {
       findActiveByUserTeamId: jest.fn(),
       createMany: jest.fn(),
+      createInitialSquadWithBudgetUpdate: jest.fn(),
     };
 
     useCase = new GetUserTeamPlayersUseCase(
