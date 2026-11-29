@@ -23,7 +23,9 @@ export class GetGameweekByIdUseCase {
       gameweekId: gameweek.gameweekId,
       seasonId: gameweek.seasonId,
       gwNumber: gameweek.gwNumber,
-      date: gameweek.date.toISOString(),
+      deadlineAt: gameweek.deadlineAt.toISOString(),
+      startsAt: gameweek.startsAt.toISOString(),
+      endsAt: gameweek.endsAt.toISOString(),
     };
   }
 }
