@@ -212,6 +212,7 @@ model UserTeam {
 
   totalPoints   Int      @default(0) @map("total_points")
   freeTransfers Int      @default(0) @map("free_transfers")
+  version       Int      @default(0)
   createdAt     DateTime @default(now()) @map("created_at")
 
   user   User   @relation(fields: [userId], references: [userId], onDelete: Cascade)

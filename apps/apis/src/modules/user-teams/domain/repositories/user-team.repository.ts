@@ -25,5 +25,6 @@ export interface UserTeamRepository {
   updateBudgetBalance(
     userTeamId: string,
     budgetBalance: Prisma.Decimal,
+    expectedVersion: number,
   ): Promise<void>;
 }

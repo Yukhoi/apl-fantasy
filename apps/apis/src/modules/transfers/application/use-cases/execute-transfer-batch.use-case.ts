@@ -38,6 +38,7 @@ import { MAX_PLAYERS_PER_CLUB } from "../../../user-team-players/domain/constant
 import { POINTS_PER_EXTRA_TRANSFER } from "../../domain/constants/transfer-rules";
 
 import { Prisma } from "@prisma/client";
+import { TransferDeadlinePassedError } from "../../domain/errors/transfer-deadline-passed.error";
 
 /**
  * ExecuteTransferBatchUseCase
@@ -402,8 +403,7 @@ export class ExecuteTransferBatchUseCase {
     // 10. 构建最终转会数据
     // ============================================================
 
-    // 10.1 记录本批次的确认时间
-    const confirmedAt = new Date();
+    // The repository assigns confirmation time after acquiring team write permission.
 
     // 10.2 为每笔 Transfer 固定卖出和买入价格
     //
@@ -437,25 +437,31 @@ export class ExecuteTransferBatchUseCase {
     // 6. 记录 TransferCreditLedger 的免费次数消耗。
     //
     // 上述数据库操作必须全部成功，否则整个事务回滚。
-    await this.transferBatchRepository.executeConfirmedBatch({
-      userTeamId,
-      gameweekId: input.gameweekId,
+    try {
+      await this.transferBatchRepository.executeConfirmedBatch({
+        userTeamId,
+        gameweekId: input.gameweekId,
 
-      transfers,
+        transfers,
 
-      transfersMade,
-      pointsCost,
+        transfersMade,
+        pointsCost,
 
-      freeTransfersUsed,
-      freeTransfersAfter,
+        freeTransfersUsed,
+        freeTransfersAfter,
 
-      expectedBudgetBalance: userTeam.budgetBalance,
-      expectedFreeTransfers: userTeam.freeTransfers,
+        expectedBudgetBalance: userTeam.budgetBalance,
+        expectedFreeTransfers: userTeam.freeTransfers,
+        expectedVersion: userTeam.version,
 
-      budgetBalanceAfter,
-
-      confirmedAt,
-    });
+        budgetBalanceAfter,
+      });
+    } catch (error) {
+      if (error instanceof TransferDeadlinePassedError) {
+        throw new BadRequestException(error.message);
+      }
+      throw error;
+    }
 
     // ============================================================
     // 12. 返回转会结算结果

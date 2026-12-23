@@ -149,6 +149,7 @@ export class CreateInitialSquadUseCase {
       squadEntries,
       userTeamId,
       budgetBalance,
+      userTeam.version,
     );
 
     return {

@@ -11,5 +11,6 @@ export class UserTeamEntity {
     public readonly totalPoints: number,
     public readonly freeTransfers: number,
     public readonly createdAt: Date,
+    public readonly version: number,
   ) {}
 }

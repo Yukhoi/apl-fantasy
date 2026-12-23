@@ -214,6 +214,27 @@ The database schema is maintained separately in Prisma, and the API uses UUID pr
 
 This README intentionally does not duplicate the Prisma schema documentation, because the schema itself is the source of truth.
 
+UserTeam `version` is internal concurrency state and is not part of the public API.
+Transfers and other budget or active-squad writes must compare the version read
+before validation and increment it atomically. Squad writes and version changes
+must share a transaction. Future free-transfer resets must follow the same
+protocol; a conflict requires rereading and revalidating the complete state.
+Transactions must conditionally update the UserTeam row before writing squad
+membership or dependent records. Operations affecting multiple UserTeams must
+acquire team rows in deterministic order.
+
+Transfer acceptance uses PostgreSQL `clock_timestamp()` after the team update
+succeeds, including any lock wait, and before dependent writes. Acceptance must
+be strictly earlier than the persisted Gameweek deadline; equality is rejected.
+Rejection rolls back the team update too. An accepted transaction may commit
+after the deadline. The acceptance time is shared by confirmation and squad
+join/leave events; unrelated creation audit timestamps keep their defaults.
+Comparisons use UTC instants at JavaScript/schema millisecond precision.
+The application clock provides only the initial fast-rejection check.
+Gameweek runtime APIs are read-only. The post-lock lookup observes a committed
+deadline snapshot; it does not serialize concurrent administrative seed edits.
+Such deadline edits require coordination with live transfer processing.
+
 ---
 
 ## Getting Started
@@ -278,6 +299,51 @@ By default, the API runs on:
 ```text
 http://localhost:3000/api
 ```
+
+### Local test database and validation
+
+The dedicated PostgreSQL 17 test container is `apl-fantasy-postgres-test`.
+Its host binding is `127.0.0.1:5434:5432`. WMS keeps its separate test
+database on host port `5433`; APL Fantasy uses host port `5434`.
+The root `docker-compose.yml` service is the development database and keeps
+its existing configuration.
+
+Keep the APL test database's existing data volume when replacing its container.
+Standalone test-container creation must publish `127.0.0.1:5434:5432` and
+retain the intended PostgreSQL 17 image, data volume and test credentials.
+Start the existing test container with:
+
+```bash
+docker start apl-fantasy-postgres-test
+docker exec apl-fantasy-postgres-test pg_isready -U apl_test -d apl_fantasy_test
+```
+
+In the ignored `apps/apis/.env.test`, use the existing test password:
+
+```env
+DATABASE_URL="postgresql://apl_test:<existing-test-password>@127.0.0.1:5434/apl_fantasy_test?schema=public"
+NODE_ENV=test
+```
+
+The integration setup explicitly loads this file, overrides an inherited
+`DATABASE_URL`, and requires the dedicated local database on port `5434`.
+The suite also verifies the database identity. Its two ledger rollback tests
+temporarily add fixture-specific constraints and remove them during cleanup;
+run the integration suite serially against this dedicated database.
+
+From `apps/apis`, select the existing NVM runtime and run:
+
+```bash
+export PATH="/Users/yukhoi/.nvm/versions/node/v20.20.1/bin:$PATH"
+./node_modules/.bin/tsc --noEmit --pretty false --incremental false
+npm test -- transfers --watchman=false --runInBand
+npm test -- --watchman=false --runInBand
+npm run test:integration -- --watchman=false --runInBand
+```
+
+`--watchman=false` avoids the local Watchman permission issue without changing
+Watchman or shell configuration. Integration test identity reports PostgreSQL's
+internal port `5432`; the authorized host connection uses port `5434`.
 
 ---
 

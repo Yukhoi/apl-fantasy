@@ -10,6 +10,7 @@ import {
 import { TransferBatchEntity } from "../../domain/entities/transfer-batch.entity";
 
 import { TransferBatchStatus, LedgerRefType } from "@prisma/client";
+import { TransferDeadlinePassedError } from "../../domain/errors/transfer-deadline-passed.error";
 
 /**
  * PrismaTransferBatchRepository
@@ -55,11 +56,11 @@ export class PrismaTransferBatchRepository implements TransferBatchRepository {
    * 并通过 Prisma Interactive Transaction 执行所有数据库写入。
    *
    * 事务包含：
-   * 1. 创建 TransferBatch。
-   * 2. 创建所有 Transfer 记录。
-   * 3. 停用卖出球员的 UserTeamPlayer。
-   * 4. 创建买入球员的 UserTeamPlayer。
-   * 5. 更新 UserTeam 的预算余额和免费转会次数。
+   * 1. 校验版本并更新 UserTeam 的预算、免费转会次数和版本。
+   * 2. 创建 TransferBatch。
+   * 3. 创建所有 Transfer 记录。
+   * 4. 停用卖出球员的 UserTeamPlayer。
+   * 5. 创建买入球员的 UserTeamPlayer。
    * 6. 创建 TransferCreditLedger 消耗记录（如果有）。
    *
    * @param data 已验证的转会批次数据及结算结果。
@@ -71,7 +72,7 @@ export class PrismaTransferBatchRepository implements TransferBatchRepository {
    *
    * @remarks
    * Prisma Transaction 保证数据库写入的原子性。
-   * 但当前实现尚未完整解决并发转会导致的状态覆盖问题。
+   * 通过球队版本和资源快照检查拒绝过时的转会提交。
    */
   async executeConfirmedBatch(
     data: ExecuteTransferBatchData,
@@ -89,7 +90,66 @@ export class PrismaTransferBatchRepository implements TransferBatchRepository {
     // 如果回调抛出异常，则回滚当前事务中的数据库修改。
     return this.prisma.$transaction(async (tx) => {
       // ==========================================================
-      // 2. 创建 TransferBatch
+      // 2. 先校验版本并获取 UserTeam 写锁
+      // ==========================================================
+
+      // Acquire the team write lock before any child writes, including FK checks.
+      // A stale request stops here; any later failure rolls this update back.
+      // 将本次转会的结算结果写回 UserTeam。
+      //
+      // budgetBalance：
+      // 当前预算 + 卖出总价 - 买入总价。
+      //
+      // freeTransfers：
+      // 消耗免费转会次数后的剩余数量，不允许为负。
+      //
+      // 以上数值已经由 ExecuteTransferBatchUseCase 计算，
+      // 此处只负责持久化。
+      const updateResult = await tx.userTeam.updateMany({
+        where: {
+          userTeamId: data.userTeamId,
+
+          // UseCase 读取时的状态
+          budgetBalance: data.expectedBudgetBalance,
+          freeTransfers: data.expectedFreeTransfers,
+          version: data.expectedVersion,
+        },
+        data: {
+          budgetBalance: data.budgetBalanceAfter,
+          freeTransfers: data.freeTransfersAfter,
+          version: { increment: 1 },
+        },
+      });
+
+      if (updateResult.count !== 1) {
+        throw new Error("User team state has changed concurrently");
+      }
+
+      // This read is after the successful CAS (and any team-lock wait).
+      // clock_timestamp(), unlike now(), does not use transaction start time.
+      // Return both UTC values as timestamp without time zone. PrismaPg 7.5
+      // relabels nonzero timestamptz offsets as UTC without shifting the time.
+      const [acceptance] = await tx.$queryRaw<{ deadlineAt: Date; acceptedAt: Date }[]>`
+        SELECT gw.deadline_at AS "deadlineAt",
+               clock_timestamp() AT TIME ZONE 'UTC' AS "acceptedAt"
+        FROM public.gameweek AS gw
+        JOIN public.user_team AS team ON team.season_id = gw.season_id
+        WHERE gw.gameweek_id = ${data.gameweekId}::uuid
+          AND team.user_team_id = ${data.userTeamId}::uuid`;
+      if (!acceptance) {
+        throw new Error("Gameweek not found for user team's season");
+      }
+      const { acceptedAt, deadlineAt } = acceptance;
+      if (!(acceptedAt instanceof Date) || !(deadlineAt instanceof Date) ||
+          !Number.isFinite(acceptedAt.getTime()) || !Number.isFinite(deadlineAt.getTime())) {
+        throw new Error("Invalid authoritative transfer timestamps");
+      }
+      if (acceptedAt.getTime() >= deadlineAt.getTime()) {
+        throw new TransferDeadlinePassedError(acceptedAt, deadlineAt);
+      }
+
+      // ==========================================================
+      // 3. 创建 TransferBatch
       // ==========================================================
 
       // 创建本次转会批次的主记录。
@@ -109,7 +169,7 @@ export class PrismaTransferBatchRepository implements TransferBatchRepository {
           gameweekId: data.gameweekId,
 
           status: TransferBatchStatus.Confirmed,
-          confirmedAt: data.confirmedAt,
+          confirmedAt: acceptedAt,
 
           transfersMade: data.transfersMade,
           pointsCost: data.pointsCost,
@@ -119,7 +179,7 @@ export class PrismaTransferBatchRepository implements TransferBatchRepository {
       });
 
       // ==========================================================
-      // 3. 创建 Transfer 明细记录
+      // 4. 创建 Transfer 明细记录
       // ==========================================================
 
       // 一个 Transfer 代表一笔具体的球员交换：
@@ -145,7 +205,7 @@ export class PrismaTransferBatchRepository implements TransferBatchRepository {
       });
 
       // ==========================================================
-      // 4. 停用所有卖出球员
+      // 5. 停用所有卖出球员
       // ==========================================================
 
       // 对每笔 Transfer，找到当前球队中对应的有效球员记录。
@@ -167,7 +227,7 @@ export class PrismaTransferBatchRepository implements TransferBatchRepository {
           },
           data: {
             isActive: false,
-            leftAt: data.confirmedAt,
+            leftAt: acceptedAt,
           },
         });
 
@@ -191,7 +251,7 @@ export class PrismaTransferBatchRepository implements TransferBatchRepository {
       }
 
       // ==========================================================
-      // 5. 创建所有买入球员的阵容记录
+      // 6. 创建所有买入球员的阵容记录
       // ==========================================================
 
       // 为每名买入球员创建新的 UserTeamPlayer。
@@ -211,41 +271,9 @@ export class PrismaTransferBatchRepository implements TransferBatchRepository {
           playerId: transfer.playerInId,
           purchasePrice: transfer.buyPrice,
           isActive: true,
-          joinedAt: data.confirmedAt,
+          joinedAt: acceptedAt,
         })),
       });
-
-      // ==========================================================
-      // 6. 并发更新 Fantasy Team 的资源状态
-      // ==========================================================
-
-      // 将本次转会的结算结果写回 UserTeam。
-      //
-      // budgetBalance：
-      // 当前预算 + 卖出总价 - 买入总价。
-      //
-      // freeTransfers：
-      // 消耗免费转会次数后的剩余数量，不允许为负。
-      //
-      // 以上数值已经由 ExecuteTransferBatchUseCase 计算，
-      // 此处只负责持久化。
-      const updateResult = await tx.userTeam.updateMany({
-        where: {
-          userTeamId: data.userTeamId,
-
-          // UseCase 读取时的状态
-          budgetBalance: data.expectedBudgetBalance,
-          freeTransfers: data.expectedFreeTransfers,
-        },
-        data: {
-          budgetBalance: data.budgetBalanceAfter,
-          freeTransfers: data.freeTransfersAfter,
-        },
-      });
-
-      if (updateResult.count !== 1) {
-        throw new Error("User team state has changed concurrently");
-      }
 
       // ==========================================================
       // 7. 记录免费转会次数的消耗

@@ -36,6 +36,7 @@ describe("GetMyUserTeamUseCase", () => {
         42,
         2,
         createdAt,
+        0,
       ),
     );
 
@@ -95,6 +96,7 @@ describe("GetMyUserTeamUseCase", () => {
         0,
         3,
         new Date(),
+        0,
       ),
     );
 

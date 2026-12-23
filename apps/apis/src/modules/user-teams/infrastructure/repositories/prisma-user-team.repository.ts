@@ -32,6 +32,7 @@ export class PrismaUserTeamRepository implements UserTeamRepository {
       userTeam.totalPoints,
       userTeam.freeTransfers,
       userTeam.createdAt,
+      userTeam.version,
     );
   }
 
@@ -62,6 +63,7 @@ export class PrismaUserTeamRepository implements UserTeamRepository {
       userTeam.totalPoints,
       userTeam.freeTransfers,
       userTeam.createdAt,
+      userTeam.version,
     );
   }
 
@@ -87,20 +89,27 @@ export class PrismaUserTeamRepository implements UserTeamRepository {
       userTeam.totalPoints,
       userTeam.freeTransfers,
       userTeam.createdAt,
+      userTeam.version,
     );
   }
 
   async updateBudgetBalance(
     userTeamId: string,
     budgetBalance: Prisma.Decimal,
+    expectedVersion: number,
   ): Promise<void> {
-    await this.prisma.userTeam.update({
+    const result = await this.prisma.userTeam.updateMany({
       where: {
         userTeamId,
+        version: expectedVersion,
       },
       data: {
         budgetBalance,
+        version: { increment: 1 },
       },
     });
+    if (result.count !== 1) {
+      throw new Error("User team state has changed concurrently");
+    }
   }
 }

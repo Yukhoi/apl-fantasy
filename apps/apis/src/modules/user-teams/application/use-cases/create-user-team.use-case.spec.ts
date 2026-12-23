@@ -3,10 +3,7 @@ import { Prisma } from "@prisma/client";
 import { CreateUserTeamUseCase } from "./create-user-team.use-case";
 import { UserTeamRepository } from "../../domain/repositories/user-team.repository";
 import { UserTeamEntity } from "../../domain/entities/user-team.entity";
-import {
-  INITIAL_BUDGET,
-  INITIAL_FREE_TRANSFERS,
-} from "../../domain/constants/user-team-rules";
+import { INITIAL_BUDGET } from "../../domain/constants/user-team-rules";
 import { GetSeasonByIdUseCase } from "../../../seasons/application/use-cases/get-season-by-id.use-case";
 import { buffer } from "node:stream/consumers";
 
@@ -63,8 +60,9 @@ describe("CreateUserTeamUseCase", () => {
       new Prisma.Decimal(INITIAL_BUDGET),
       new Prisma.Decimal(INITIAL_BUDGET),
       0,
-      INITIAL_FREE_TRANSFERS,
+      2,
       createdAt,
+      0,
     );
 
     userTeamRepository.create.mockResolvedValue(createdTeam);
@@ -86,7 +84,7 @@ describe("CreateUserTeamUseCase", () => {
       teamName: "Yukhoi FC",
       budgetLimit: INITIAL_BUDGET,
       budgetBalance: INITIAL_BUDGET,
-      freeTransfers: INITIAL_FREE_TRANSFERS,
+      freeTransfers: 2,
     });
 
     expect(result).toEqual({
@@ -97,7 +95,7 @@ describe("CreateUserTeamUseCase", () => {
       budgetLimit: INITIAL_BUDGET,
       budgetBalance: INITIAL_BUDGET,
       totalPoints: 0,
-      freeTransfers: INITIAL_FREE_TRANSFERS,
+      freeTransfers: 2,
       createdAt: createdAt.toISOString(),
     });
   });
@@ -118,8 +116,9 @@ describe("CreateUserTeamUseCase", () => {
         new Prisma.Decimal(INITIAL_BUDGET),
         new Prisma.Decimal(INITIAL_BUDGET),
         0,
-        INITIAL_FREE_TRANSFERS,
+        2,
         new Date(),
+        0,
       ),
     );
 
@@ -156,7 +155,7 @@ describe("CreateUserTeamUseCase", () => {
     expect(userTeamRepository.create).not.toHaveBeenCalled();
   });
 
-  it("should use initial budget and initial free transfers", async () => {
+  it("creates a team with exactly two initial free transfers", async () => {
     // Arrange
     const userId = "11111111-1111-1111-1111-111111111111";
     const seasonId = "22222222-2222-2222-2222-222222222222";
@@ -165,31 +164,37 @@ describe("CreateUserTeamUseCase", () => {
 
     userTeamRepository.findByUserAndSeason.mockResolvedValue(null);
 
-    userTeamRepository.create.mockResolvedValue(
+    userTeamRepository.create.mockImplementation(async (data) =>
       new UserTeamEntity(
         "33333333-3333-3333-3333-333333333333",
-        userId,
-        seasonId,
-        "Yukhoi FC",
-        new Prisma.Decimal(INITIAL_BUDGET),
-        new Prisma.Decimal(INITIAL_BUDGET),
+        data.userId,
+        data.seasonId,
+        data.teamName,
+        new Prisma.Decimal(data.budgetLimit),
+        new Prisma.Decimal(data.budgetBalance),
         0,
-        INITIAL_FREE_TRANSFERS,
+        data.freeTransfers,
         new Date(),
+        0,
       ),
     );
 
     // Act
-    await useCase.execute(userId, {
+    const result = await useCase.execute(userId, {
       seasonId,
       teamName: "Yukhoi FC",
     });
+
+    // The response reflects the actual creation payload, not the rule constant.
+    expect(result.freeTransfers).toBe(2);
+    expect(result.totalPoints).toBe(0);
+    expect(result.budgetBalance).toBe("100.00");
 
     // Assert
     expect(userTeamRepository.create).toHaveBeenCalledWith(
       expect.objectContaining({
         budgetLimit: INITIAL_BUDGET,
-        freeTransfers: INITIAL_FREE_TRANSFERS,
+        freeTransfers: 2,
       }),
     );
   });

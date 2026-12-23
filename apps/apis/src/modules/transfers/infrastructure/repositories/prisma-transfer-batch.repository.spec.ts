@@ -5,6 +5,8 @@ import { PrismaTransferBatchRepository } from "./prisma-transfer-batch.repositor
 import { PrismaService } from "../../../../prisma/prisma.service";
 import { ExecuteTransferBatchData } from "../../domain/repositories/transfer-batch.repository";
 
+import { TransferDeadlinePassedError } from "../../domain/errors/transfer-deadline-passed.error";
+
 describe("PrismaTransferBatchRepository", () => {
   let repository: PrismaTransferBatchRepository;
 
@@ -21,6 +23,7 @@ describe("PrismaTransferBatchRepository", () => {
   const confirmedAt = new Date("2026-09-05T17:59:00Z");
 
   const mockTransaction = {
+    $queryRaw: jest.fn(),
     transferBatch: {
       create: jest.fn(),
     },
@@ -32,7 +35,6 @@ describe("PrismaTransferBatchRepository", () => {
       createMany: jest.fn(),
     },
     userTeam: {
-      update: jest.fn(),
       updateMany: jest.fn(),
     },
     transferCreditLedger: {
@@ -46,6 +48,9 @@ describe("PrismaTransferBatchRepository", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockTransaction.$queryRaw.mockResolvedValue([{
+      acceptedAt: confirmedAt, deadlineAt: new Date("2026-09-05T18:00:00Z"),
+    }]);
 
     prisma.$transaction.mockImplementation(
       async (callback: (tx: typeof mockTransaction) => Promise<unknown>) =>
@@ -71,6 +76,130 @@ describe("PrismaTransferBatchRepository", () => {
     repository = new PrismaTransferBatchRepository(
       prisma as unknown as PrismaService,
     );
+  });
+
+  function arrangeBatch(): ExecuteTransferBatchData {
+    const data: ExecuteTransferBatchData = {
+      userTeamId, gameweekId,
+      transfers: [{ playerOutId, playerInId, sellPrice: new Prisma.Decimal("7.00"), buyPrice: new Prisma.Decimal("8.00") }],
+      transfersMade: 1, pointsCost: 0,
+      freeTransfersUsed: 1, freeTransfersAfter: 1,
+      expectedBudgetBalance: new Prisma.Decimal("25.00"),
+      expectedFreeTransfers: 2, expectedVersion: 5,
+      budgetBalanceAfter: new Prisma.Decimal("24.00"),
+    };
+    mockTransaction.transferBatch.create.mockResolvedValue({
+      transferBatchId, userTeamId, gameweekId, confirmedAt,
+      createdAt: confirmedAt, status: TransferBatchStatus.Confirmed,
+      transfersMade: 1, pointsCost: 0, budgetBalanceAfter: data.budgetBalanceAfter,
+    });
+    return data;
+  }
+
+  it("acquires the user team write lock before creating or modifying transfer records", async () => {
+    await repository.executeConfirmedBatch(arrangeBatch());
+
+    expect(mockTransaction.userTeam.updateMany).toHaveBeenCalledTimes(1);
+    for (const childWrite of [
+      mockTransaction.transferBatch.create,
+      mockTransaction.transfer.createMany,
+      mockTransaction.userTeamPlayer.updateMany,
+      mockTransaction.userTeamPlayer.createMany,
+      mockTransaction.transferCreditLedger.create,
+    ]) {
+      expect(childWrite).toHaveBeenCalledTimes(1);
+      expect(mockTransaction.userTeam.updateMany.mock.invocationCallOrder[0])
+        .toBeLessThan(childWrite.mock.invocationCallOrder[0]);
+    }
+  });
+
+  it("rejects a stale team version before performing any child writes", async () => {
+    const data = arrangeBatch();
+    mockTransaction.userTeam.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(repository.executeConfirmedBatch(data))
+      .rejects.toThrow("User team state has changed concurrently");
+    expect(mockTransaction.$queryRaw).not.toHaveBeenCalled();
+    expect(mockTransaction.userTeam.updateMany).toHaveBeenCalledTimes(1);
+    for (const childWrite of [
+      mockTransaction.transferBatch.create,
+      mockTransaction.transfer.createMany,
+      mockTransaction.userTeamPlayer.updateMany,
+      mockTransaction.userTeamPlayer.createMany,
+      mockTransaction.transferCreditLedger.create,
+    ]) {
+      expect(childWrite).not.toHaveBeenCalled();
+    }
+  });
+
+  function expectNoChildWrites() {
+    for (const write of [
+      mockTransaction.transferBatch.create, mockTransaction.transfer.createMany,
+      mockTransaction.userTeamPlayer.updateMany, mockTransaction.userTeamPlayer.createMany,
+      mockTransaction.transferCreditLedger.create,
+    ]) expect(write).not.toHaveBeenCalled();
+  }
+
+  it.each([0, 1])("rejects acceptance %i ms at/after the persisted deadline after CAS", async (offset) => {
+    const data = arrangeBatch();
+    const deadlineAt = new Date("2026-09-05T18:00:00Z");
+    mockTransaction.$queryRaw.mockResolvedValue([{
+      deadlineAt, acceptedAt: new Date(deadlineAt.getTime() + offset),
+    }]);
+    await expect(repository.executeConfirmedBatch(data)).rejects.toThrow(TransferDeadlinePassedError);
+    expect(mockTransaction.userTeam.updateMany).toHaveBeenCalledTimes(1);
+    expect(mockTransaction.userTeam.updateMany.mock.invocationCallOrder[0])
+      .toBeLessThan(mockTransaction.$queryRaw.mock.invocationCallOrder[0]);
+    expectNoChildWrites();
+  });
+
+  it("uses the authoritative acceptance time one millisecond before the deadline for every transfer event", async () => {
+    const data = arrangeBatch();
+    const acceptedAt = new Date("2026-09-05T17:59:59.999Z");
+    mockTransaction.$queryRaw.mockResolvedValue([{
+      acceptedAt, deadlineAt: new Date("2026-09-05T18:00:00Z"),
+    }]);
+    mockTransaction.transferBatch.create.mockImplementation(async ({ data }) => ({
+      ...data, transferBatchId, createdAt: confirmedAt,
+    }));
+    const result = await repository.executeConfirmedBatch(data);
+    expect(result.confirmedAt).toEqual(acceptedAt);
+    expect(mockTransaction.transferBatch.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ confirmedAt: acceptedAt }),
+    }));
+    expect(mockTransaction.userTeamPlayer.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ leftAt: acceptedAt }),
+    }));
+    expect(mockTransaction.userTeamPlayer.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ joinedAt: acceptedAt })] });
+    expect(mockTransaction.userTeam.updateMany.mock.invocationCallOrder[0])
+      .toBeLessThan(mockTransaction.$queryRaw.mock.invocationCallOrder[0]);
+    expect(mockTransaction.$queryRaw.mock.invocationCallOrder[0])
+      .toBeLessThan(mockTransaction.transferBatch.create.mock.invocationCallOrder[0]);
+  });
+
+  it("propagates an unexpected authoritative-query failure without child writes", async () => {
+    const data = arrangeBatch();
+    const failure = new Error("Authoritative database query failed");
+    mockTransaction.$queryRaw.mockRejectedValue(failure);
+    await expect(repository.executeConfirmedBatch(data)).rejects.toBe(failure);
+    expectNoChildWrites();
+  });
+
+  it("fails closed if the adapter returns an invalid authoritative timestamp", async () => {
+    const data = arrangeBatch();
+    mockTransaction.$queryRaw.mockResolvedValue([{
+      acceptedAt: "2026-09-05T17:59:00Z", deadlineAt: new Date("2026-09-05T18:00:00Z"),
+    }]);
+    await expect(repository.executeConfirmedBatch(data)).rejects.toThrow("Invalid authoritative transfer timestamps");
+    expectNoChildWrites();
+  });
+
+  it("rejects an unavailable or wrong-season Gameweek without child writes", async () => {
+    const data = arrangeBatch();
+    mockTransaction.$queryRaw.mockResolvedValue([]);
+    await expect(repository.executeConfirmedBatch(data))
+      .rejects.toThrow("Gameweek not found for user team's season");
+    expectNoChildWrites();
   });
 
   it("should create a confirmed transfer batch and its transfers", async () => {
@@ -108,8 +237,8 @@ describe("PrismaTransferBatchRepository", () => {
       freeTransfersAfter: 1,
       expectedBudgetBalance: new Prisma.Decimal("25.00"),
       expectedFreeTransfers: 2,
+      expectedVersion: 5,
       budgetBalanceAfter: new Prisma.Decimal("24.00"),
-      confirmedAt,
     };
 
     // Act
@@ -186,8 +315,8 @@ describe("PrismaTransferBatchRepository", () => {
       freeTransfersAfter: 1,
       expectedBudgetBalance: new Prisma.Decimal("25.00"),
       expectedFreeTransfers: 2,
+      expectedVersion: 5,
       budgetBalanceAfter: new Prisma.Decimal("24.00"),
-      confirmedAt,
     };
 
     // Act
@@ -259,8 +388,8 @@ describe("PrismaTransferBatchRepository", () => {
 
       expectedBudgetBalance: new Prisma.Decimal("25.00"),
       expectedFreeTransfers: 2,
+      expectedVersion: 5,
       budgetBalanceAfter: new Prisma.Decimal("24.00"),
-      confirmedAt,
     };
 
     // Act
@@ -274,10 +403,12 @@ describe("PrismaTransferBatchRepository", () => {
         userTeamId,
         budgetBalance: new Prisma.Decimal("25.00"),
         freeTransfers: 2,
+        version: 5,
       },
       data: {
         budgetBalance: new Prisma.Decimal("24.00"),
         freeTransfers: 1,
+        version: { increment: 1 },
       },
     });
   });
@@ -308,8 +439,6 @@ describe("PrismaTransferBatchRepository", () => {
       count: 1,
     });
 
-    mockTransaction.userTeam.update.mockResolvedValue({});
-
     const data: ExecuteTransferBatchData = {
       userTeamId,
       gameweekId,
@@ -331,8 +460,8 @@ describe("PrismaTransferBatchRepository", () => {
 
       expectedBudgetBalance: new Prisma.Decimal("25.00"),
       expectedFreeTransfers: 2,
+      expectedVersion: 5,
       budgetBalanceAfter: new Prisma.Decimal("24.00"),
-      confirmedAt,
     };
 
     // Act
@@ -386,8 +515,8 @@ describe("PrismaTransferBatchRepository", () => {
       freeTransfersAfter: 0,
       expectedBudgetBalance: new Prisma.Decimal("25.00"),
       expectedFreeTransfers: 0,
+      expectedVersion: 5,
       budgetBalanceAfter: new Prisma.Decimal("24.00"),
-      confirmedAt,
     };
 
     // Act
@@ -444,8 +573,8 @@ describe("PrismaTransferBatchRepository", () => {
       freeTransfersAfter: 1,
       expectedBudgetBalance: new Prisma.Decimal("25.00"),
       expectedFreeTransfers: 2,
+      expectedVersion: 5,
       budgetBalanceAfter: new Prisma.Decimal("24.00"),
-      confirmedAt,
     };
 
     // Act + Assert
@@ -455,7 +584,9 @@ describe("PrismaTransferBatchRepository", () => {
 
     expect(mockTransaction.userTeamPlayer.createMany).not.toHaveBeenCalled();
 
-    expect(mockTransaction.userTeam.update).not.toHaveBeenCalled();
+    expect(mockTransaction.userTeam.updateMany).toHaveBeenCalledTimes(1);
+    expect(mockTransaction.userTeam.updateMany.mock.invocationCallOrder[0])
+      .toBeLessThan(mockTransaction.userTeamPlayer.updateMany.mock.invocationCallOrder[0]);
 
     expect(mockTransaction.transferCreditLedger.create).not.toHaveBeenCalled();
   });
@@ -513,9 +644,9 @@ describe("PrismaTransferBatchRepository", () => {
 
       expectedBudgetBalance: new Prisma.Decimal("25.00"),
       expectedFreeTransfers: 2,
+      expectedVersion: 5,
 
       budgetBalanceAfter: new Prisma.Decimal("24.00"),
-      confirmedAt,
     };
 
     // Act + Assert
@@ -529,12 +660,19 @@ describe("PrismaTransferBatchRepository", () => {
         userTeamId,
         budgetBalance: new Prisma.Decimal("25.00"),
         freeTransfers: 2,
+        version: 5,
       },
       data: {
         budgetBalance: new Prisma.Decimal("24.00"),
         freeTransfers: 1,
+        version: { increment: 1 },
       },
     });
+
+    expect(mockTransaction.transferBatch.create).not.toHaveBeenCalled();
+    expect(mockTransaction.transfer.createMany).not.toHaveBeenCalled();
+    expect(mockTransaction.userTeamPlayer.updateMany).not.toHaveBeenCalled();
+    expect(mockTransaction.userTeamPlayer.createMany).not.toHaveBeenCalled();
 
     // 并发冲突后，不能继续写入 Ledger
     expect(mockTransaction.transferCreditLedger.create).not.toHaveBeenCalled();

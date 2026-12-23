@@ -66,18 +66,33 @@ export class PrismaUserTeamPlayerRepository implements UserTeamPlayerRepository 
 
   async createMany(
     players: CreateUserTeamPlayerData[],
+    expectedVersions: ReadonlyMap<string, number>,
   ): Promise<UserTeamPlayerEntity[]> {
-    const entries = await this.prisma.$transaction(
-      players.map((player) =>
-        this.prisma.userTeamPlayer.create({
+    const teamIds = [...new Set(players.map((player) => player.userTeamId))].sort();
+    const entries = await this.prisma.$transaction(async (tx) => {
+      for (const userTeamId of teamIds) {
+        const expectedVersion = expectedVersions.get(userTeamId);
+        if (expectedVersion === undefined) {
+          throw new Error("Expected version is required for every user team");
+        }
+        const result = await tx.userTeam.updateMany({
+          where: { userTeamId, version: expectedVersion },
+          data: { version: { increment: 1 } },
+        });
+        if (result.count !== 1) {
+          throw new Error("User team state has changed concurrently");
+        }
+      }
+      return Promise.all(players.map((player) =>
+        tx.userTeamPlayer.create({
           data: {
             userTeamId: player.userTeamId,
             playerId: player.playerId,
             purchasePrice: player.purchasePrice,
           },
         }),
-      ),
-    );
+      ));
+    });
 
     return entries.map(
       (entry) =>
@@ -97,20 +112,28 @@ export class PrismaUserTeamPlayerRepository implements UserTeamPlayerRepository 
     players: CreateUserTeamPlayerData[],
     userTeamId: string,
     budgetBalance: Prisma.Decimal,
+    expectedVersion: number,
   ): Promise<void> {
+    if (players.some((player) => player.userTeamId !== userTeamId)) {
+      throw new Error("Initial squad players must belong to the same user team");
+    }
     await this.prisma.$transaction(async (tx) => {
-      await tx.userTeamPlayer.createMany({
-        data: players,
-      });
-
-      await tx.userTeam.update({
+      // Recheck the initial-squad precondition together with the original version.
+      const result = await tx.userTeam.updateMany({
         where: {
           userTeamId,
+          version: expectedVersion,
+          squadPlayers: { none: { isActive: true } },
         },
         data: {
           budgetBalance,
+          version: { increment: 1 },
         },
       });
+      if (result.count !== 1) {
+        throw new Error("User team state has changed concurrently");
+      }
+      await tx.userTeamPlayer.createMany({ data: players });
     });
   }
 }

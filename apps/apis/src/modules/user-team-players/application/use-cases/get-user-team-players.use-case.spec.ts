@@ -61,6 +61,7 @@ describe("GetUserTeamPlayersUseCase", () => {
         0,
         3,
         new Date("2026-08-24T10:00:00.000Z"),
+        0,
       ),
     );
 
@@ -166,6 +167,7 @@ describe("GetUserTeamPlayersUseCase", () => {
         0,
         3,
         new Date(),
+        0,
       ),
     );
 

@@ -71,6 +71,7 @@ describe("CreateInitialSquadUseCase", () => {
         0,
         3,
         new Date(),
+        3,
       ),
     );
 
@@ -107,6 +108,7 @@ describe("CreateInitialSquadUseCase", () => {
       })),
       userTeamId,
       new Prisma.Decimal("25.00"),
+      3,
     );
 
     expect(
@@ -217,6 +219,7 @@ describe("CreateInitialSquadUseCase", () => {
         0,
         3,
         new Date(),
+        0,
       ),
     );
 
@@ -262,6 +265,7 @@ describe("CreateInitialSquadUseCase", () => {
         0,
         3,
         new Date(),
+        0,
       ),
     );
 
@@ -316,6 +320,7 @@ describe("CreateInitialSquadUseCase", () => {
         0,
         3,
         new Date(),
+        0,
       ),
     );
 
@@ -370,6 +375,7 @@ describe("CreateInitialSquadUseCase", () => {
         0,
         3,
         new Date(),
+        0,
       ),
     );
 
@@ -429,6 +435,7 @@ describe("CreateInitialSquadUseCase", () => {
         0,
         3,
         new Date(),
+        0,
       ),
     );
 
@@ -480,6 +487,7 @@ describe("CreateInitialSquadUseCase", () => {
         0,
         3,
         new Date(),
+        0,
       ),
     );
 
@@ -533,6 +541,7 @@ describe("CreateInitialSquadUseCase", () => {
         0,
         3,
         new Date(),
+        0,
       ),
     );
 
@@ -594,6 +603,7 @@ describe("CreateInitialSquadUseCase", () => {
         0,
         3,
         new Date(),
+        0,
       ),
     );
 

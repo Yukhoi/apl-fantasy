@@ -14,11 +14,13 @@ export interface UserTeamPlayerRepository {
 
   createMany(
     players: CreateUserTeamPlayerData[],
+    expectedVersions: ReadonlyMap<string, number>,
   ): Promise<UserTeamPlayerEntity[]>;
 
   createInitialSquadWithBudgetUpdate(
     players: CreateUserTeamPlayerData[],
     userTeamId: string,
     budgetBalance: Prisma.Decimal,
+    expectedVersion: number,
   ): Promise<void>;
 }

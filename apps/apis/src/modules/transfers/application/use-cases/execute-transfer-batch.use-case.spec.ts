@@ -38,6 +38,8 @@ import {
   Prisma,
 } from "@prisma/client";
 
+import { TransferDeadlinePassedError } from "../../domain/errors/transfer-deadline-passed.error";
+
 describe("ExecuteTransferBatchUseCase", () => {
   let useCase: ExecuteTransferBatchUseCase;
 
@@ -151,6 +153,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2,
         new Date(),
+        0,
       ),
     );
 
@@ -181,6 +184,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2,
         new Date(),
+        0,
       ),
     );
 
@@ -225,6 +229,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2,
         new Date(),
+        0,
       ),
     );
 
@@ -258,7 +263,7 @@ describe("ExecuteTransferBatchUseCase", () => {
     expect(gameweekRepository.findById).toHaveBeenCalledWith(gameweekId);
   });
 
-  it("should throw BadRequestException when transfer deadline has passed", async () => {
+  it.each(["2026-09-05T18:00:00Z", "2026-09-05T18:01:00Z"])("rejects at or after the initial deadline: %s", async (currentTime) => {
     const userId = "11111111-1111-4111-8111-111111111111";
 
     const userTeamId = "22222222-2222-4222-8222-222222222222";
@@ -269,7 +274,7 @@ describe("ExecuteTransferBatchUseCase", () => {
 
     jest.useFakeTimers();
 
-    jest.setSystemTime(new Date("2026-09-05T18:01:00Z"));
+    jest.setSystemTime(new Date(currentTime));
 
     userTeamRepository.findById.mockResolvedValue(
       new UserTeamEntity(
@@ -282,6 +287,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2,
         new Date(),
+        0,
       ),
     );
 
@@ -310,6 +316,8 @@ describe("ExecuteTransferBatchUseCase", () => {
       BadRequestException,
     );
 
+    expect(transferBatchRepository.executeConfirmedBatch).not.toHaveBeenCalled();
+    expect(userTeamPlayerRepository.findActiveByUserTeamId).not.toHaveBeenCalled();
     jest.useRealTimers();
   });
 
@@ -341,6 +349,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2,
         new Date("2026-08-01T10:00:00Z"),
+        7,
       ),
     );
 
@@ -439,6 +448,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2,
         new Date(),
+        0,
       ),
     );
 
@@ -486,6 +496,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2,
         new Date(),
+        0,
       ),
     );
 
@@ -548,6 +559,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2,
         new Date(),
+        0,
       ),
     );
 
@@ -611,6 +623,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2,
         new Date(),
+        0,
       ),
     );
 
@@ -689,6 +702,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2,
         new Date(),
+        0,
       ),
     );
 
@@ -772,6 +786,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2,
         new Date(),
+        0,
       ),
     );
 
@@ -865,6 +880,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2,
         new Date(),
+        0,
       ),
     );
 
@@ -1021,6 +1037,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2,
         new Date(),
+        0,
       ),
     );
 
@@ -1091,6 +1108,171 @@ describe("ExecuteTransferBatchUseCase", () => {
     );
   });
 
+  function arrangeTwoCreditSquad() {
+    jest.useFakeTimers();
+    const now = new Date("2026-09-05T17:00:00Z");
+    jest.setSystemTime(now);
+    const userId = "10000000-0000-4000-8000-000000000001";
+    const userTeamId = "20000000-0000-4000-8000-000000000001";
+    const seasonId = "30000000-0000-4000-8000-000000000001";
+    const gameweekId = "40000000-0000-4000-8000-000000000001";
+    const id = (prefix: string, index: number) =>
+      `${prefix}-0000-4000-8000-${index.toString().padStart(12, "0")}`;
+    const positions = [
+      ...Array<PlayerPosition>(2).fill(PlayerPosition.GK),
+      ...Array<PlayerPosition>(5).fill(PlayerPosition.DEF),
+      ...Array<PlayerPosition>(5).fill(PlayerPosition.MID),
+      ...Array<PlayerPosition>(3).fill(PlayerPosition.FWD),
+    ];
+    const originalPlayers = positions.map((position, index) => new PlayerEntity(
+      id("50000000", index + 1), `Player ${index + 1}`,
+      id("60000000", Math.floor(index / 3) + 1), position,
+      PlayerStatus.Available, new Prisma.Decimal("5.00"),
+    ));
+    const outgoing = originalPlayers.slice(2, 5);
+    const incoming = outgoing.map((player, index) => new PlayerEntity(
+      id("70000000", index + 1), `Incoming ${index + 1}`, player.clubId,
+      player.position, PlayerStatus.Available, new Prisma.Decimal("5.00"),
+    ));
+    const players = new Map([...originalPlayers, ...incoming].map((player) => [player.playerId, player]));
+    const squadEntry = (player: PlayerEntity, joinedAt = now) => new UserTeamPlayerEntity(
+      id("80000000", [...players.keys()].indexOf(player.playerId) + 1),
+      userTeamId, player.playerId, player.currentPrice, true, joinedAt, null,
+      new SquadPlayerEntity(
+        player.playerId, player.name, player.clubId, player.position, player.status,
+        player.currentPrice, new SquadPlayerClubEntity(player.clubId, "Club", null),
+      ),
+    );
+    const team = (freeTransfers: number, version: number, budgetBalance: Prisma.Decimal) =>
+      new UserTeamEntity(
+        userTeamId, userId, seasonId, "Two-credit team", new Prisma.Decimal("100.00"),
+        budgetBalance, 0, freeTransfers, now, version,
+      );
+    let persistedTeam = team(2, 1, new Prisma.Decimal("25.00"));
+    let persistedSquad = originalPlayers.map((player) => squadEntry(player));
+    userTeamRepository.findById.mockImplementation(async () => persistedTeam);
+    userTeamPlayerRepository.findActiveByUserTeamId.mockImplementation(async () => persistedSquad);
+    gameweekRepository.findById.mockResolvedValue(new GameweekEntity(
+      gameweekId, seasonId, 1, new Date("2026-09-05T18:00:00Z"),
+      new Date("2026-09-05T20:00:00Z"), new Date("2026-09-07T23:00:00Z"),
+    ));
+    playerRepository.findByIds.mockImplementation(async (ids) => ids.map((playerId) => players.get(playerId)!));
+    // Apply the submitted persistence payload so subsequent executions reread
+    // the previous result. This fake does not calculate credits or penalties.
+    transferBatchRepository.executeConfirmedBatch.mockImplementation(async (data) => {
+      const acceptedAt = new Date(); // Fake persistence timestamp for allowance-only tests.
+      persistedTeam = team(data.freeTransfersAfter, persistedTeam.version + 1, data.budgetBalanceAfter);
+      const outgoingIds = new Set(data.transfers.map((transfer) => transfer.playerOutId));
+      persistedSquad = [
+        ...persistedSquad.filter((entry) => !outgoingIds.has(entry.playerId)),
+        ...data.transfers.map((transfer) => squadEntry(players.get(transfer.playerInId)!, acceptedAt)),
+      ];
+      return new TransferBatchEntity(
+        id("90000000", persistedTeam.version), userTeamId, gameweekId,
+        TransferBatchStatus.Confirmed, now, acceptedAt, data.transfersMade,
+        data.pointsCost, data.budgetBalanceAfter,
+      );
+    });
+    return {
+      userId, userTeamId, gameweekId,
+      transfers: outgoing.map((player, index) => ({
+        playerOutId: player.playerId, playerInId: incoming[index].playerId,
+      })),
+      remainingCredits: () => persistedTeam.freeTransfers,
+    };
+  }
+
+  it("translates authoritative expiry after asynchronous squad validation crosses the deadline", async () => {
+    const fixture = arrangeTwoCreditSquad();
+    const originalFind = userTeamPlayerRepository.findActiveByUserTeamId.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let entered!: () => void;
+    const pendingSquad = new Promise<void>((resolve) => { entered = resolve; });
+    userTeamPlayerRepository.findActiveByUserTeamId.mockImplementationOnce(async (id) => {
+      entered();
+      await gate;
+      return originalFind(id);
+    });
+    transferBatchRepository.executeConfirmedBatch.mockRejectedValueOnce(new TransferDeadlinePassedError());
+    const execution = useCase.execute(fixture.userId, fixture.userTeamId, {
+      gameweekId: fixture.gameweekId, transfers: [fixture.transfers[0]],
+    });
+    await pendingSquad;
+    jest.setSystemTime(new Date("2026-09-05T18:00:00.001Z"));
+    release();
+    await expect(execution).rejects.toThrow(BadRequestException);
+    await expect(execution).rejects.toThrow("Transfer deadline has passed for this gameweek");
+    expect(transferBatchRepository.executeConfirmedBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves unexpected persistence errors rather than translating them as deadline errors", async () => {
+    const fixture = arrangeTwoCreditSquad();
+    const failure = new Error("Unexpected database failure");
+    transferBatchRepository.executeConfirmedBatch.mockRejectedValueOnce(failure);
+    await expect(useCase.execute(fixture.userId, fixture.userTeamId, {
+      gameweekId: fixture.gameweekId, transfers: [fixture.transfers[0]],
+    })).rejects.toBe(failure);
+  });
+
+  it.each([
+    { count: 1, used: 1, paid: 0, cost: 0, remaining: 1 },
+    { count: 2, used: 2, paid: 0, cost: 0, remaining: 0 },
+    { count: 3, used: 2, paid: 1, cost: 4, remaining: 0 },
+  ])("settles $count transfers using an initial allowance of exactly two", async ({ count, used, paid, cost, remaining }) => {
+    const fixture = arrangeTwoCreditSquad();
+    const result = await useCase.execute(fixture.userId, fixture.userTeamId, {
+      gameweekId: fixture.gameweekId, transfers: fixture.transfers.slice(0, count),
+    });
+    expect(result).toMatchObject({
+      transfersMade: count, freeTransfersUsed: used, paidTransfers: paid,
+      pointsCost: cost, freeTransfersAfter: remaining,
+      budgetBalanceAfter: new Prisma.Decimal("25.00"),
+    });
+    expect(transferBatchRepository.executeConfirmedBatch).toHaveBeenCalledTimes(1);
+    expect(transferBatchRepository.executeConfirmedBatch).toHaveBeenCalledWith(expect.objectContaining({
+      expectedFreeTransfers: 2, freeTransfersUsed: used,
+      pointsCost: cost, freeTransfersAfter: remaining,
+    }));
+    expect(fixture.remainingCredits()).toBe(remaining);
+    expect(fixture.remainingCredits()).toBeGreaterThanOrEqual(0);
+    // For three transfers, the ledger input is two credits, distinct from
+    // the four-point scoring cost. The repository persists -freeTransfersUsed.
+    if (count === 3) {
+      const input = transferBatchRepository.executeConfirmedBatch.mock.calls[0][0];
+      expect(input.freeTransfersUsed).toBe(2);
+      expect(input.pointsCost).toBe(4);
+    }
+  });
+
+  it("consumes two free credits sequentially and charges four points for the third transfer", async () => {
+    const fixture = arrangeTwoCreditSquad();
+    const results = [];
+    for (const transfer of fixture.transfers) {
+      results.push(await useCase.execute(fixture.userId, fixture.userTeamId, {
+        gameweekId: fixture.gameweekId, transfers: [transfer],
+      }));
+    }
+    expect(results.map((result) => ({
+      made: result.transfersMade, used: result.freeTransfersUsed, paid: result.paidTransfers,
+      cost: result.pointsCost, remaining: result.freeTransfersAfter,
+    }))).toEqual([
+      { made: 1, used: 1, paid: 0, cost: 0, remaining: 1 },
+      { made: 1, used: 1, paid: 0, cost: 0, remaining: 0 },
+      { made: 1, used: 0, paid: 1, cost: 4, remaining: 0 },
+    ]);
+    expect(transferBatchRepository.executeConfirmedBatch).toHaveBeenCalledTimes(3);
+    expect(transferBatchRepository.executeConfirmedBatch.mock.calls.map(([input]) => ({
+      expected: input.expectedFreeTransfers, used: input.freeTransfersUsed, remaining: input.freeTransfersAfter,
+    }))).toEqual([
+      { expected: 2, used: 1, remaining: 1 },
+      { expected: 1, used: 1, remaining: 0 },
+      { expected: 0, used: 0, remaining: 0 },
+    ]);
+    expect(fixture.remainingCredits()).toBe(0);
+    for (const result of results) expect(result.freeTransfersAfter).toBeGreaterThanOrEqual(0);
+  });
+
   it("should calculate free transfers correctly when transfers are within the free allowance", async () => {
     const userId = "11111111-1111-4111-8111-111111111111";
 
@@ -1122,6 +1304,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2, // available free transfers
         new Date(),
+        0,
       ),
     );
 
@@ -1221,6 +1404,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2, // only 2 free transfers
         new Date(),
+        0,
       ),
     );
 
@@ -1374,6 +1558,7 @@ describe("ExecuteTransferBatchUseCase", () => {
         0,
         2,
         new Date("2026-08-01T10:00:00Z"),
+        7,
       ),
     );
 
@@ -1476,6 +1661,11 @@ describe("ExecuteTransferBatchUseCase", () => {
 
     expect(call.userTeamId).toBe(userTeamId);
     expect(call.gameweekId).toBe(gameweekId);
+    expect(call.expectedVersion).toBe(7);
+    expect(userTeamRepository.findById).toHaveBeenCalledTimes(1);
+    expect(userTeamRepository.findById.mock.invocationCallOrder[0]).toBeLessThan(
+      userTeamPlayerRepository.findActiveByUserTeamId.mock.invocationCallOrder[0],
+    );
 
     expect(call.transfersMade).toBe(1);
     expect(call.pointsCost).toBe(0);
@@ -1487,7 +1677,7 @@ describe("ExecuteTransferBatchUseCase", () => {
       true,
     );
 
-    expect(call.confirmedAt).toEqual(now);
+    expect(call).not.toHaveProperty("confirmedAt");
 
     expect(call.transfers).toHaveLength(1);
 

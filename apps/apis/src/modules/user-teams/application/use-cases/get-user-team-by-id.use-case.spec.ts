@@ -40,6 +40,7 @@ describe("GetUserTeamByIdUseCase", () => {
         42,
         2,
         createdAt,
+        0,
       ),
     );
 
@@ -109,6 +110,7 @@ describe("GetUserTeamByIdUseCase", () => {
         100,
         1,
         new Date(),
+        0,
       ),
     );
 
@@ -136,6 +138,7 @@ describe("GetUserTeamByIdUseCase", () => {
         0,
         3,
         new Date(),
+        0,
       ),
     );
 

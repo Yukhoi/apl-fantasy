@@ -24,9 +24,9 @@ export interface ExecuteTransferBatchData {
 
   expectedBudgetBalance: Prisma.Decimal;
   expectedFreeTransfers: number;
+  expectedVersion: number;
 
   budgetBalanceAfter: Prisma.Decimal;
-  confirmedAt: Date;
 }
 
 export interface TransferBatchRepository {

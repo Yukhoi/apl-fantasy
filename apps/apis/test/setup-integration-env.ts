@@ -14,7 +14,7 @@ const target = new URL(DATABASE_URL);
 if (
   !["postgres:", "postgresql:"].includes(target.protocol) ||
   !["localhost", "127.0.0.1", "[::1]"].includes(target.hostname) ||
-  target.port !== "5433" ||
+  target.port !== "5434" ||
   target.pathname !== "/apl_fantasy_test" ||
   target.username !== "apl_test" ||
   // Reject connection options that could redirect the adapter to another server.
@@ -23,7 +23,7 @@ if (
     target.searchParams.get("schema") !== "public")
 ) {
   throw new Error(
-    "Unsafe integration database: expected apl_test@localhost:5433/apl_fantasy_test (public schema)",
+    "Unsafe integration database: expected apl_test@127.0.0.1:5434/apl_fantasy_test (public schema)",
   );
 }
 
