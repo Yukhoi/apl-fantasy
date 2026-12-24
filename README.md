@@ -223,6 +223,12 @@ Transactions must conditionally update the UserTeam row before writing squad
 membership or dependent records. Operations affecting multiple UserTeams must
 acquire team rows in deterministic order.
 
+A failed UserTeam conditional write raises `UserTeamConcurrencyConflictError`
+when no row matches the expected state. Transfer and initial squad use cases
+map this error to HTTP 409. Future callers of standalone budget updates and
+bulk squad additions should apply the same mapping. An existing squad found
+during initial validation retains its separate conflict message.
+
 Transfer acceptance uses PostgreSQL `clock_timestamp()` after the team update
 succeeds, including any lock wait, and before dependent writes. Acceptance must
 be strictly earlier than the persisted Gameweek deadline; equality is rejected.

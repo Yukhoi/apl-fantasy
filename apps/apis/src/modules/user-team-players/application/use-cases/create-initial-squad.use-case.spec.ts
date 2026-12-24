@@ -1,3 +1,4 @@
+import { UserTeamConcurrencyConflictError } from "../../../user-teams/domain/errors/user-team-concurrency-conflict.error";
 import {
   BadRequestException,
   NotFoundException,
@@ -50,7 +51,7 @@ describe("CreateInitialSquadUseCase", () => {
     );
   });
 
-  it("should create an initial squad with 15 valid players", async () => {
+  function arrangeValidSquad() {
     // Arrange
     const userId = "11111111-1111-4111-8111-111111111111";
 
@@ -86,7 +87,32 @@ describe("CreateInitialSquadUseCase", () => {
       playerIds: players.map((player) => player.playerId),
     };
 
-    // Act
+    return { userId, userTeamId, input, players };
+  }
+
+  it("translates a stale initial squad write into a 409 conflict", async () => {
+    const { userId, userTeamId, input } = arrangeValidSquad();
+    const conflict = new UserTeamConcurrencyConflictError();
+    userTeamPlayerRepository.createInitialSquadWithBudgetUpdate.mockRejectedValueOnce(conflict);
+    const execution = useCase.execute(userId, userTeamId, input);
+    await expect(execution).rejects.toBeInstanceOf(ConflictException);
+    await execution.catch((error) => {
+      expect(error.getStatus()).toBe(409);
+      expect(error.message).toBe(conflict.message);
+    });
+  });
+
+  it.each(["Database unavailable", "User team state has changed concurrently"])(
+    "propagates an ordinary persistence error unchanged: %s", async (message) => {
+      const { userId, userTeamId, input } = arrangeValidSquad();
+      const failure = new Error(message);
+      userTeamPlayerRepository.createInitialSquadWithBudgetUpdate.mockRejectedValueOnce(failure);
+      await expect(useCase.execute(userId, userTeamId, input)).rejects.toBe(failure);
+    },
+  );
+
+  it("should create an initial squad with 15 valid players", async () => {
+    const { userId, userTeamId, input, players } = arrangeValidSquad();
     await useCase.execute(userId, userTeamId, input);
 
     // Assert
@@ -282,11 +308,11 @@ describe("CreateInitialSquadUseCase", () => {
     ]);
 
     // Act + Assert
-    await expect(
-      useCase.execute(userId, userTeamId, {
-        playerIds: players.map((player) => player.playerId),
-      }),
-    ).rejects.toThrow(ConflictException);
+    const execution = useCase.execute(userId, userTeamId, {
+      playerIds: players.map((player) => player.playerId),
+    });
+    await expect(execution).rejects.toThrow(ConflictException);
+    await expect(execution).rejects.toThrow("Initial squad has already been created");
 
     expect(
       userTeamPlayerRepository.findActiveByUserTeamId,

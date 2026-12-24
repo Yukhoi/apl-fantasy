@@ -1,3 +1,4 @@
+import { UserTeamConcurrencyConflictError } from "../../../user-teams/domain/errors/user-team-concurrency-conflict.error";
 import {
   BadRequestException,
   ConflictException,
@@ -145,12 +146,19 @@ export class CreateInitialSquadUseCase {
       purchasePrice: player.currentPrice.toFixed(2),
     }));
 
-    await this.userTeamPlayerRepository.createInitialSquadWithBudgetUpdate(
-      squadEntries,
-      userTeamId,
-      budgetBalance,
-      userTeam.version,
-    );
+    try {
+      await this.userTeamPlayerRepository.createInitialSquadWithBudgetUpdate(
+        squadEntries,
+        userTeamId,
+        budgetBalance,
+        userTeam.version,
+      );
+    } catch (error) {
+      if (error instanceof UserTeamConcurrencyConflictError) {
+        throw new ConflictException(error.message);
+      }
+      throw error;
+    }
 
     return {
       userTeamId,

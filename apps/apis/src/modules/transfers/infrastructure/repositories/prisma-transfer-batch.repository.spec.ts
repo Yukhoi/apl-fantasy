@@ -1,3 +1,4 @@
+import { UserTeamConcurrencyConflictError } from "../../../user-teams/domain/errors/user-team-concurrency-conflict.error";
 import { Prisma, TransferBatchStatus, LedgerRefType } from "@prisma/client";
 
 import { PrismaTransferBatchRepository } from "./prisma-transfer-batch.repository";
@@ -118,7 +119,7 @@ describe("PrismaTransferBatchRepository", () => {
     mockTransaction.userTeam.updateMany.mockResolvedValue({ count: 0 });
 
     await expect(repository.executeConfirmedBatch(data))
-      .rejects.toThrow("User team state has changed concurrently");
+      .rejects.toThrow(UserTeamConcurrencyConflictError);
     expect(mockTransaction.$queryRaw).not.toHaveBeenCalled();
     expect(mockTransaction.userTeam.updateMany).toHaveBeenCalledTimes(1);
     for (const childWrite of [
@@ -130,6 +131,14 @@ describe("PrismaTransferBatchRepository", () => {
     ]) {
       expect(childWrite).not.toHaveBeenCalled();
     }
+  });
+
+  it("propagates a database failure during the team update unchanged", async () => {
+    const failure = new Error("Database unavailable");
+    mockTransaction.userTeam.updateMany.mockRejectedValueOnce(failure);
+    await expect(repository.executeConfirmedBatch(arrangeBatch())).rejects.toBe(failure);
+    expect(mockTransaction.$queryRaw).not.toHaveBeenCalled();
+    expectNoChildWrites();
   });
 
   function expectNoChildWrites() {

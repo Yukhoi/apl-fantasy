@@ -1,7 +1,9 @@
+import { UserTeamConcurrencyConflictError } from "../../../user-teams/domain/errors/user-team-concurrency-conflict.error";
 import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  ConflictException,
 } from "@nestjs/common";
 
 import { ExecuteTransferBatchUseCase } from "./execute-transfer-batch.use-case";
@@ -1202,8 +1204,32 @@ describe("ExecuteTransferBatchUseCase", () => {
     jest.setSystemTime(new Date("2026-09-05T18:00:00.001Z"));
     release();
     await expect(execution).rejects.toThrow(BadRequestException);
+    await expect(execution).rejects.toMatchObject({ status: 400 });
     await expect(execution).rejects.toThrow("Transfer deadline has passed for this gameweek");
     expect(transferBatchRepository.executeConfirmedBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("translates a stale transfer into a 409 conflict", async () => {
+    const fixture = arrangeTwoCreditSquad();
+    const conflict = new UserTeamConcurrencyConflictError();
+    transferBatchRepository.executeConfirmedBatch.mockRejectedValueOnce(conflict);
+    const execution = useCase.execute(fixture.userId, fixture.userTeamId, {
+      gameweekId: fixture.gameweekId, transfers: [fixture.transfers[0]],
+    });
+    await expect(execution).rejects.toBeInstanceOf(ConflictException);
+    await execution.catch((error) => {
+      expect(error.getStatus()).toBe(409);
+      expect(error.message).toBe(conflict.message);
+    });
+  });
+
+  it("does not translate a matching message without the conflict type", async () => {
+    const fixture = arrangeTwoCreditSquad();
+    const failure = new Error("User team state has changed concurrently");
+    transferBatchRepository.executeConfirmedBatch.mockRejectedValueOnce(failure);
+    await expect(useCase.execute(fixture.userId, fixture.userTeamId, {
+      gameweekId: fixture.gameweekId, transfers: [fixture.transfers[0]],
+    })).rejects.toBe(failure);
   });
 
   it("preserves unexpected persistence errors rather than translating them as deadline errors", async () => {

@@ -1,3 +1,4 @@
+import { UserTeamConcurrencyConflictError } from "../../../user-teams/domain/errors/user-team-concurrency-conflict.error";
 import { Injectable } from "@nestjs/common";
 import { PrismaService } from "../../../../prisma/prisma.service";
 import { UserTeamPlayerEntity } from "../../domain/entities/user-team-player.entity";
@@ -79,8 +80,11 @@ export class PrismaUserTeamPlayerRepository implements UserTeamPlayerRepository 
           where: { userTeamId, version: expectedVersion },
           data: { version: { increment: 1 } },
         });
+        if (result.count === 0) {
+          throw new UserTeamConcurrencyConflictError();
+        }
         if (result.count !== 1) {
-          throw new Error("User team state has changed concurrently");
+          throw new Error("Unexpected UserTeam update count");
         }
       }
       return Promise.all(players.map((player) =>
@@ -130,8 +134,11 @@ export class PrismaUserTeamPlayerRepository implements UserTeamPlayerRepository 
           version: { increment: 1 },
         },
       });
+      if (result.count === 0) {
+        throw new UserTeamConcurrencyConflictError();
+      }
       if (result.count !== 1) {
-        throw new Error("User team state has changed concurrently");
+        throw new Error("Unexpected UserTeam update count");
       }
       await tx.userTeamPlayer.createMany({ data: players });
     });

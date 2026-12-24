@@ -1,3 +1,4 @@
+import { UserTeamConcurrencyConflictError } from "../../domain/errors/user-team-concurrency-conflict.error";
 import { Injectable } from "@nestjs/common";
 import { PrismaService } from "../../../../prisma/prisma.service";
 import { UserTeamEntity } from "../../domain/entities/user-team.entity";
@@ -108,8 +109,11 @@ export class PrismaUserTeamRepository implements UserTeamRepository {
         version: { increment: 1 },
       },
     });
+    if (result.count === 0) {
+      throw new UserTeamConcurrencyConflictError();
+    }
     if (result.count !== 1) {
-      throw new Error("User team state has changed concurrently");
+      throw new Error("Unexpected UserTeam update count");
     }
   }
 }

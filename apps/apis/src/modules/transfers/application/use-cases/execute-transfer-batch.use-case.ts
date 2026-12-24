@@ -1,5 +1,7 @@
+import { UserTeamConcurrencyConflictError } from "../../../user-teams/domain/errors/user-team-concurrency-conflict.error";
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -457,6 +459,9 @@ export class ExecuteTransferBatchUseCase {
         budgetBalanceAfter,
       });
     } catch (error) {
+      if (error instanceof UserTeamConcurrencyConflictError) {
+        throw new ConflictException(error.message);
+      }
       if (error instanceof TransferDeadlinePassedError) {
         throw new BadRequestException(error.message);
       }

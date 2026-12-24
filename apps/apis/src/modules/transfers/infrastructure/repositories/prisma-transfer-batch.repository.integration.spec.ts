@@ -1,3 +1,4 @@
+import { UserTeamConcurrencyConflictError } from "../../../user-teams/domain/errors/user-team-concurrency-conflict.error";
 import { randomUUID } from "node:crypto";
 import { setImmediate } from "node:timers/promises";
 import {
@@ -366,7 +367,6 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
     requests: ExecuteTransferBatchData[],
     before: Awaited<ReturnType<typeof readState>>,
     state: Awaited<ReturnType<typeof readState>>,
-    allowedConflicts: string[],
   ) {
     expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
     expect(outcomes.filter((outcome) => outcome.status === "rejected")).toHaveLength(1);
@@ -380,8 +380,8 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
     const acceptedAt = result.value.confirmedAt;
     expect(acceptedAt).toBeInstanceOf(Date);
     expect(acceptedAt!.getTime()).toBeLessThan(new Date("2100-09-05T18:00:00Z").getTime());
-    expect(loser.reason).toBeInstanceOf(Error);
-    expect(allowedConflicts).toContain((loser.reason as Error).message);
+    expect(loser.reason).toBeInstanceOf(UserTeamConcurrencyConflictError);
+    expect(loser.reason.message).toBe("User team state has changed concurrently");
     expect(state.batches).toHaveLength(1);
     expect(state.batches[0]).toMatchObject({
       transferBatchId: result.value.transferBatchId,
@@ -596,7 +596,7 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
     expect(fulfilled).toHaveLength(1);
     expect(rejected).toHaveLength(1);
     expect(rejected[0].reason).toBeInstanceOf(Error);
-    expect(rejected[0].reason.constructor).toBe(Error);
+    expect(rejected[0].reason.constructor).toBe(UserTeamConcurrencyConflictError);
     expect(rejected[0].reason.message).toBe("User team state has changed concurrently");
     const acceptedAt = fulfilled[0].value.confirmedAt;
     expect(acceptedAt).toBeInstanceOf(Date);
@@ -628,7 +628,7 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
     expect(state.ledgers).toHaveLength(0);
   });
 
-  it("executes an independent user team while another team's transfer is blocked", async () => {
+  async function addSecondTeam() {
     const { ids } = fixture;
     const secondUserId = randomUUID();
     const secondTeamId = randomUUID();
@@ -649,6 +649,30 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
         userTeamId: secondTeamId, playerId: ids.playerOutId, purchasePrice: new Prisma.Decimal("6.75"),
       } });
     });
+    return secondTeamId;
+  }
+
+  it("rolls back the first team when the second sorted bulk squad update is stale", async () => {
+    const [first, second] = [fixture.ids.userTeamId, await addSecondTeam()].sort();
+    await prisma.userTeam.update({ where: { userTeamId: second }, data: { version: 1 } });
+    const readTeams = () => prisma.userTeam.findMany({
+      where: { userTeamId: { in: [first, second] } },
+      include: { squadPlayers: true }, orderBy: { userTeamId: "asc" },
+    });
+    const before = await readTeams();
+    expect(before.map(team => team.version)).toEqual([0, 1]);
+    const squads = new PrismaUserTeamPlayerRepository(prisma);
+    const entries = [second, first].map(userTeamId => ({
+      userTeamId, playerId: fixture.ids.playerInId, purchasePrice: "8.50",
+    }));
+    await expect(squads.createMany(entries, new Map([[first, 0], [second, 0]])))
+      .rejects.toThrow(UserTeamConcurrencyConflictError);
+    expect(await readTeams()).toEqual(before);
+  });
+
+  it("executes an independent user team while another team's transfer is blocked", async () => {
+    const { ids } = fixture;
+    const secondTeamId = await addSecondTeam();
     const clients = [new PrismaService(), new PrismaService()];
     const gate = holdRowLock(Prisma.sql`
       SELECT user_team_id FROM public.user_team WHERE user_team_id = ${ids.userTeamId}::uuid FOR UPDATE`);
@@ -986,10 +1010,7 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
   it("allows only one concurrent transfer when both requests sell the same player", async () => {
     const { before, requests } = await prepareConcurrentTransfers("same outgoing");
     const outcomes = await executeConcurrently(requests);
-    expectSingleCommit(outcomes, requests, before, await readState(), [
-      `Failed to deactivate outgoing player ${fixture.ids.playerOutId}`,
-      "User team state has changed concurrently",
-    ]);
+    expectSingleCommit(outcomes, requests, before, await readState());
   });
 
   it("rejects one concurrent transfer when both requests use the same stale financial snapshot", async () => {
@@ -997,9 +1018,7 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
     expect(requests.map((request) => request.budgetBalanceAfter.toFixed(2)))
       .toEqual(["23.00", "21.00"]);
     const outcomes = await executeConcurrently(requests);
-    expectSingleCommit(outcomes, requests, before, await readState(), [
-      "User team state has changed concurrently",
-    ]);
+    expectSingleCommit(outcomes, requests, before, await readState());
   });
 
   it("rejects a concurrent transfer based on an outdated squad snapshot even when financial values remain unchanged", async () => {
@@ -1036,9 +1055,7 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
       ledgers: state.ledgers.length,
       version: state.team.version,
     });
-    expectSingleCommit(outcomes, requests, before, state, [
-      "User team state has changed concurrently",
-    ]);
+    expectSingleCommit(outcomes, requests, before, state);
     expect(clubXCount).toBe(3);
   });
 
@@ -1107,7 +1124,9 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
       data: { isActive: false, leftAt: new Date("2026-09-01T00:00:00Z") },
     });
     const before = await readState();
-    await expect(repository.executeConfirmedBatch(fixture.data)).rejects.toThrow(
+    const execution = repository.executeConfirmedBatch(fixture.data);
+    await expect(execution).rejects.not.toBeInstanceOf(UserTeamConcurrencyConflictError);
+    await expect(execution).rejects.toThrow(
       `Failed to deactivate outgoing player ${fixture.ids.playerOutId}`,
     );
     expect(await readState()).toEqual(before);
@@ -1128,9 +1147,7 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
       } else {
         data.expectedFreeTransfers = 3;
       }
-      await expect(repository.executeConfirmedBatch(data)).rejects.toThrow(
-        "User team state has changed concurrently",
-      );
+      await expect(repository.executeConfirmedBatch(data)).rejects.toThrow(UserTeamConcurrencyConflictError);
       expect(await readState()).toEqual(before);
     },
   );
@@ -1145,7 +1162,9 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
         `ALTER TABLE public.transfer_credit_ledger ADD CONSTRAINT "${ledgerConstraint}"
          CHECK (user_team_id <> '${fixture.ids.userTeamId}'::uuid) NOT VALID`,
       );
-      await expect(repository.executeConfirmedBatch(fixture.data)).rejects.toThrow(
+      const execution = repository.executeConfirmedBatch(fixture.data);
+      await expect(execution).rejects.not.toBeInstanceOf(UserTeamConcurrencyConflictError);
+      await expect(execution).rejects.toThrow(
         ledgerConstraint,
       );
       expect(await readState()).toEqual(before);
@@ -1187,7 +1206,7 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
     await setVersion(5);
     const before = await readState();
     await expect(repository.executeConfirmedBatch({ ...fixture.data, expectedVersion: 4 }))
-      .rejects.toThrow("User team state has changed concurrently");
+      .rejects.toThrow(UserTeamConcurrencyConflictError);
     expect(await readState()).toEqual(before);
     expect(before.team.version).toBe(5);
   });
@@ -1267,10 +1286,10 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
     const before = await readState();
     expect(before.team.version).toBe(1);
     await expect(teams.updateBudgetBalance(fixture.ids.userTeamId, new Prisma.Decimal("20.00"), 0))
-      .rejects.toThrow("User team state has changed concurrently");
+      .rejects.toThrow(UserTeamConcurrencyConflictError);
     expect(await readState()).toEqual(before);
     await expect(repository.executeConfirmedBatch(fixture.data))
-      .rejects.toThrow("User team state has changed concurrently");
+      .rejects.toThrow(UserTeamConcurrencyConflictError);
     expect(await readState()).toEqual(before);
   });
 
@@ -1287,7 +1306,7 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
     expect(before.team.version).toBe(1);
     expect(before.squad).toHaveLength(2);
     await expect(squads.createMany(input, versions))
-      .rejects.toThrow("User team state has changed concurrently");
+      .rejects.toThrow(UserTeamConcurrencyConflictError);
     expect(await readState()).toEqual(before);
     await expect(squads.createMany(input, new Map()))
       .rejects.toThrow("Expected version is required for every user team");
@@ -1302,14 +1321,21 @@ describe("PrismaTransferBatchRepository (PostgreSQL integration)", () => {
       playerId: fixture.ids.playerOutId,
       purchasePrice: "7.25",
     }];
-    await squads.createInitialSquadWithBudgetUpdate(input, fixture.ids.userTeamId, new Prisma.Decimal("92.75"), 0);
+    const originalVersion = fixture.data.expectedVersion;
+    await setVersion(originalVersion + 1);
+    const empty = await readState();
+    await expect(squads.createInitialSquadWithBudgetUpdate(
+      input, fixture.ids.userTeamId, new Prisma.Decimal("92.75"), originalVersion,
+    )).rejects.toThrow(UserTeamConcurrencyConflictError);
+    expect(await readState()).toEqual(empty);
+    await squads.createInitialSquadWithBudgetUpdate(input, fixture.ids.userTeamId, new Prisma.Decimal("92.75"), empty.team.version);
     const before = await readState();
-    expect(before.team.version).toBe(1);
+    expect(before.team.version).toBe(empty.team.version + 1);
     expect(before.team.budgetBalance).toEqual(new Prisma.Decimal("92.75"));
     expect(before.squad).toHaveLength(1);
-    for (const expectedVersion of [0, 1]) {
+    for (const expectedVersion of [empty.team.version, before.team.version]) {
       await expect(squads.createInitialSquadWithBudgetUpdate(input, fixture.ids.userTeamId, new Prisma.Decimal("90.00"), expectedVersion))
-        .rejects.toThrow("User team state has changed concurrently");
+        .rejects.toThrow(UserTeamConcurrencyConflictError);
       expect(await readState()).toEqual(before);
     }
   });

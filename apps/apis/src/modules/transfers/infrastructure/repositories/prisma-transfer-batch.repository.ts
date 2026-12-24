@@ -1,3 +1,4 @@
+import { UserTeamConcurrencyConflictError } from "../../../user-teams/domain/errors/user-team-concurrency-conflict.error";
 import { Injectable } from "@nestjs/common";
 
 import { PrismaService } from "../../../../prisma/prisma.service";
@@ -121,8 +122,11 @@ export class PrismaTransferBatchRepository implements TransferBatchRepository {
         },
       });
 
+      if (updateResult.count === 0) {
+        throw new UserTeamConcurrencyConflictError();
+      }
       if (updateResult.count !== 1) {
-        throw new Error("User team state has changed concurrently");
+        throw new Error("Unexpected UserTeam update count");
       }
 
       // This read is after the successful CAS (and any team-lock wait).
