@@ -27,5 +27,6 @@ import { UserTeamPlayersController } from "./presentation/controllers/user-team-
       useClass: PrismaUserTeamPlayerRepository,
     },
   ],
+  exports: [USER_TEAM_PLAYER_REPOSITORY],
 })
 export class UserTeamPlayersModule {}

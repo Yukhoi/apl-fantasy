@@ -81,7 +81,11 @@ describe("ExecuteTransferBatchUseCase", () => {
     };
 
     transferBatchRepository = {
-      executeConfirmedBatch: jest.fn(),
+      executeConfirmedBatch: jest.fn().mockImplementation(async (data) => new TransferBatchEntity(
+        "88888888-8888-4888-8888-888888888888", data.userTeamId, data.gameweekId,
+        TransferBatchStatus.Confirmed, new Date("2026-01-01T00:00:00Z"),
+        new Date("2026-01-01T00:00:01Z"), data.transfersMade, data.pointsCost, data.budgetBalanceAfter,
+      )),
     };
 
     useCase = new ExecuteTransferBatchUseCase(
@@ -1719,6 +1723,14 @@ describe("ExecuteTransferBatchUseCase", () => {
       true,
     );
 
+    const persisted = await transferBatchRepository.executeConfirmedBatch.mock.results[0].value;
+    expect(result.transferBatchId).toBe(persisted.transferBatchId);
+    expect(result.userTeamId).toBe(persisted.userTeamId);
+    expect(result.gameweekId).toBe(persisted.gameweekId);
+    expect(result.status).toBe(persisted.status);
+    expect(result.confirmedAt).toBe(persisted.confirmedAt);
+    expect(transferBatchRepository.executeConfirmedBatch).toHaveBeenCalledTimes(1);
+
     expect(result.transfersMade).toBe(1);
     expect(result.freeTransfersUsed).toBe(1);
     expect(result.paidTransfers).toBe(0);
@@ -1729,4 +1741,32 @@ describe("ExecuteTransferBatchUseCase", () => {
       true,
     );
   });
+  it("returns persisted metadata rather than reconstructing it from input", async () => {
+    const fixture = arrangeTwoCreditSquad();
+    const confirmedAt = new Date("2020-01-02T03:04:05.678Z");
+    const persisted = new TransferBatchEntity(
+      "99999999-9999-4999-8999-999999999999",
+      "88888888-8888-4888-8888-888888888888",
+      "77777777-7777-4777-8777-777777777777",
+      TransferBatchStatus.Confirmed, confirmedAt, confirmedAt, 99, 99,
+      new Prisma.Decimal("999.00"),
+    );
+    transferBatchRepository.executeConfirmedBatch.mockResolvedValueOnce(persisted);
+    const result = await useCase.execute(fixture.userId, fixture.userTeamId, {
+      gameweekId: fixture.gameweekId, transfers: fixture.transfers.slice(0, 1),
+    });
+    expect(result).toEqual({
+      transferBatchId: persisted.transferBatchId,
+      userTeamId: persisted.userTeamId,
+      gameweekId: persisted.gameweekId,
+      status: persisted.status,
+      confirmedAt,
+      transfersMade: 1, freeTransfersUsed: 1, paidTransfers: 0,
+      pointsCost: 0, freeTransfersAfter: 1,
+      budgetBalanceAfter: new Prisma.Decimal("25.00"),
+    });
+    expect(result.confirmedAt).toBe(confirmedAt);
+    expect(transferBatchRepository.executeConfirmedBatch).toHaveBeenCalledTimes(1);
+  });
+
 });

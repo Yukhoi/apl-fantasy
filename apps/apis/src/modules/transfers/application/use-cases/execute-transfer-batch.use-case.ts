@@ -1,3 +1,4 @@
+import { TransferBatchEntity } from "../../domain/entities/transfer-batch.entity";
 import { UserTeamConcurrencyConflictError } from "../../../user-teams/domain/errors/user-team-concurrency-conflict.error";
 import {
   BadRequestException,
@@ -439,8 +440,9 @@ export class ExecuteTransferBatchUseCase {
     // 6. 记录 TransferCreditLedger 的免费次数消耗。
     //
     // 上述数据库操作必须全部成功，否则整个事务回滚。
+    let batch: TransferBatchEntity;
     try {
-      await this.transferBatchRepository.executeConfirmedBatch({
+      batch = await this.transferBatchRepository.executeConfirmedBatch({
         userTeamId,
         gameweekId: input.gameweekId,
 
@@ -462,6 +464,7 @@ export class ExecuteTransferBatchUseCase {
       if (error instanceof UserTeamConcurrencyConflictError) {
         throw new ConflictException(error.message);
       }
+
       if (error instanceof TransferDeadlinePassedError) {
         throw new BadRequestException(error.message);
       }
@@ -475,6 +478,11 @@ export class ExecuteTransferBatchUseCase {
     // 仅在 Repository 成功完成后返回结果。
     // 返回值用于向 Controller / 前端展示本次转会的结算信息。
     return {
+      transferBatchId: batch.transferBatchId,
+      userTeamId: batch.userTeamId,
+      gameweekId: batch.gameweekId,
+      status: batch.status,
+      confirmedAt: batch.confirmedAt,
       transfersMade,
       freeTransfersUsed,
       paidTransfers,

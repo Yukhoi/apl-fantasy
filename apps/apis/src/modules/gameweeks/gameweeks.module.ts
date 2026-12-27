@@ -15,5 +15,6 @@ import { PrismaGameweekRepository } from "./infrastructure/repositories/prisma-g
       useClass: PrismaGameweekRepository,
     },
   ],
+  exports: [GAMEWEEK_REPOSITORY],
 })
 export class GameweeksModule {}

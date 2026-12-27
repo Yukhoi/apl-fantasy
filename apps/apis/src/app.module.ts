@@ -11,6 +11,8 @@ import { AuthModule } from './modules/auth/auth.module';
 import { UserTeamsModule } from './modules/user-teams/user-teams.module';
 import { UserTeamPlayersModule } from './modules/user-team-players/user-team-players.module';
 
+import { TransfersModule } from "./modules/transfers/transfers.module";
+
 @Module({
   imports: [
     ConfigModule.forRoot({
@@ -25,7 +27,8 @@ import { UserTeamPlayersModule } from './modules/user-team-players/user-team-pla
     UsersModule,
     AuthModule,
     UserTeamsModule,
-    UserTeamPlayersModule
+    UserTeamPlayersModule,
+    TransfersModule
   ],
   controllers: [],
   providers: [],
